@@ -1,5 +1,5 @@
 import {
-  advanceTrain, checkCollisions, trainLength, trainHeadWorld, trainTailWorld,
+  pathPositionToWorld, advanceTrain, checkCollisions, trainLength, trainHeadWorld, trainTailWorld,
   unitWorldPositions
 } from '../../src/engine/movement.js';
 import { graph, parallelGraph, assert, results, makeUnits, posEq } from './helpers.mjs';
@@ -109,6 +109,33 @@ console.log('--- checkCollisions: parallel tracks ---');
   const pairs = checkCollisions(parallelGraph, [A, B]);
   assert(pairs.length === 0, 'no collision on parallel tracks');
   assert(A.speedPos === 3, 'moving train NOT stopped on parallel track');
+}
+
+// ── pathPositionToWorld offset ────────────────────────────────────────────────
+console.log('--- pathPositionToWorld offset ---');
+{
+  const f = pathPositionToWorld(graph, [{ segmentId: 's1', dir: 1 }], 120);
+  assert(Math.abs(f.offset - 120) < 0.01, `offset is measured from segment.from for dir 1 (${f.offset})`);
+  const r = pathPositionToWorld(graph, [{ segmentId: 's1', dir: -1 }], 120);
+  assert(Math.abs(r.offset - 380) < 0.01, `offset is measured from segment.from for dir -1 (${r.offset})`);
+  assert(Math.abs(r.x - 380) < 0.01, 'dir -1 world x matches offset');
+  const e = pathPositionToWorld(graph, [{ segmentId: 's1', dir: 1 }], 900);
+  assert(Math.abs(e.offset - 500) < 0.01, `clamped beyond end gives end offset (${e.offset})`);
+}
+
+// ── speedCap ──────────────────────────────────────────────────────────────────
+console.log('--- speedCap ---');
+{
+  const mk = (speedPos, speedCap) => ({
+    id: 'sc', name: 'sc', units: [{ kind: 'loco', typeId: 'l0', length: 28 }],
+    path: [{ segmentId: 's1', dir: 1 }], headPos: 200, speedPos, speedCap,
+  });
+  const f = mk(1, 5.6); advanceTrain(graph, f, 1);
+  assert(Math.abs(f.headPos - 205.6) < 1e-6, `gear 1 capped to 5.6 px/s (${f.headPos})`);
+  const r = mk(-1, 5.6); advanceTrain(graph, r, 1);
+  assert(Math.abs(r.headPos - 194.4) < 1e-6, `gear -1 capped to 5.6 px/s (${r.headPos})`);
+  const n = mk(1, null); advanceTrain(graph, n, 1);
+  assert(Math.abs(n.headPos - 230) < 1e-6, `no cap → 30 px/s (${n.headPos})`);
 }
 
 // ── Summary ───────────────────────────────────────────────────────────────────

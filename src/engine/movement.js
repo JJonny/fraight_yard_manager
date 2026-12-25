@@ -6,6 +6,8 @@ import {
 
 export const UNIT_LENGTH = 28;        // px - per car/loco
 export const UNIT_WIDTH  = 12;        // px
+export const LOCO_LENGTH = 52;        // px - locomotives are longer than wagons
+export const LOCO_WIDTH  = 15;        // px
 export const COUPLE_DIST = 6;         // px
 export const PIXELS_PER_GEAR = 30;    // px/sec at gear ±1; gear 5 = 150 px/sec
 
@@ -34,15 +36,17 @@ export function pathPositionToWorld(graph, path, dist) {
       const t = segLen === 0 ? 0 : local / segLen;
       const pt = pointOnSegment(graph, p.segmentId, t, p.dir);
       const ang = segmentAngle(graph, p.segmentId, p.dir, t);
-      return { x: pt.x, y: pt.y, angle: ang, segmentId: p.segmentId };
+      const offset = p.dir > 0 ? local : segLen - local;
+      return { x: pt.x, y: pt.y, angle: ang, segmentId: p.segmentId, offset };
     }
     acc += segLen;
   }
   // Beyond end – clamp to end of last
   const last = path[path.length - 1];
-  segmentLength(graph, getSegment(graph, last.segmentId));
+  const lastLen = segmentLength(graph, getSegment(graph, last.segmentId));
   const pt = pointOnSegment(graph, last.segmentId, 1, last.dir);
-  return { x: pt.x, y: pt.y, angle: segmentAngle(graph, last.segmentId, last.dir, 1), segmentId: last.segmentId };
+  const offset = last.dir > 0 ? lastLen : 0;
+  return { x: pt.x, y: pt.y, angle: segmentAngle(graph, last.segmentId, last.dir, 1), segmentId: last.segmentId, offset };
 }
 
 // Position of every unit (head→tail) in world space.
@@ -105,8 +109,10 @@ function extendBackward(graph, path) {
 // Advance a train by dt seconds. Mutates the train. Returns updated train.
 export function advanceTrain(graph, train, dt) {
   if (!train.path || train.path.length === 0) return train;
-  const speed = gearToSpeed(train.speedPos); // px/sec, signed
+  let speed = gearToSpeed(train.speedPos); // px/sec, signed
   if (speed === 0) return train;
+  // Optional cap, e.g. loading crawl speed on a coal loading track.
+  if (train.speedCap != null) speed = Math.sign(speed) * Math.min(Math.abs(speed), train.speedCap);
   let delta = speed * dt;
   const L = trainLength(train);
 
@@ -182,11 +188,15 @@ export function checkCollisions(graph, trains) {
       if (i === j) continue;
       const A = allPositions[i], B = allPositions[j];
       let hit = false;
-      for (const a of A.positions) {
-        for (const b of B.positions) {
+      for (let ai = 0; ai < A.positions.length; ai++) {
+        const a = A.positions[ai];
+        const lenA = A.train.units[ai]?.length ?? UNIT_LENGTH;
+        for (let bi = 0; bi < B.positions.length; bi++) {
+          const b = B.positions[bi];
+          const lenB = B.train.units[bi]?.length ?? UNIT_LENGTH;
           if (!sameOrAdjacentSegment(graph, a.segmentId, b.segmentId)) continue;
           const d = Math.hypot(a.x - b.x, a.y - b.y);
-          if (d < COLLISION_PROXY_DIST) { hit = true; break; }
+          if (d < ((lenA + lenB) / 2) * 0.85) { hit = true; break; }
         }
         if (hit) break;
       }

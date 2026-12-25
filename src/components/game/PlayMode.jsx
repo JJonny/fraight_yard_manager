@@ -3,15 +3,21 @@ import { Play, Unlink, AlertTriangle } from 'lucide-react';
 import { listMaps, loadMap } from '../../storage/map_store.js';
 import { listConsists, loadConsist } from '../../storage/consist_store.js';
 import { LOCO_TYPES } from '../../assets/loco_types.js';
+import { LocoTopViewShape } from '../ui/LocoTopView.jsx';
+import { HopperTopViewShape } from '../ui/HopperTopView.jsx';
+import { BoxTopViewShape } from '../ui/BoxTopView.jsx';
+import { CenterbeamTopViewShape } from '../ui/CenterbeamTopView.jsx';
 import { WAGON_TYPES } from '../../assets/wagon_types.js';
 import {
-  UNIT_LENGTH, UNIT_WIDTH, PIXELS_PER_GEAR, advanceTrain, unitWorldPositions,
+  UNIT_LENGTH, UNIT_WIDTH, LOCO_LENGTH, LOCO_WIDTH, PIXELS_PER_GEAR, advanceTrain, unitWorldPositions,
   buildEntryPath, trainLength, pathTotalLength,
   checkCollisions
 } from '../../engine/movement.js';
 import { autoCouple, decouple } from '../../engine/coupling.js';
+import { tickIndustries, crawlSpeedCap } from '../../engine/industry.js';
+import { initWagonState } from '../../engine/cars.js';
 import { toggleSwitch, isSwitchBlocked, SWITCH_HITBOX_RADIUS } from '../../engine/switch.js';
-import { getNode, frontNodeOf, backNodeOf, getCurve, computeCurveControlPoints } from '../../engine/rail_graph.js';
+import { getNode, getSegment, segmentLength, pointOnSegment, frontNodeOf, backNodeOf, segmentsAt, getCurve, computeCurveControlPoints } from '../../engine/rail_graph.js';
 import SpeedGauge from '../ui/SpeedGauge.jsx';
 import Legend from '../ui/Legend.jsx';
 
@@ -27,6 +33,10 @@ export default function PlayMode() {
   const trainsRef = useRef([]);
   const activeTrainIdRef = useRef(null);
   const [, force] = useState(0);
+  // Industry simulation: simulation clock (s), completed load events, issued car ids.
+  const simTimeRef = useRef(0);
+  const industryLogRef = useRef([]);
+  const usedCarIdsRef = useRef(new Set());
   const tick = () => force(x => x + 1);
 
   const [pickedConsist, setPickedConsist] = useState('');
@@ -54,6 +64,9 @@ export default function PlayMode() {
       setTrains([]);
       trainsRef.current = [];
       setLastSpawnByEntry({});
+      simTimeRef.current = 0;
+      industryLogRef.current = [];
+      usedCarIdsRef.current = new Set();
       setActiveTrainId(null);
       activeTrainIdRef.current = null;
       setSelection([]);
@@ -80,6 +93,7 @@ export default function PlayMode() {
           }
 
           const prevSpeed = t.speedPos;
+          t.speedCap = crawlSpeedCap(graph, t);
           advanceTrain(graph, t, dt);
 
           // Detect arrival at exit entry (forward: head hits entry node dead-end).
@@ -148,6 +162,10 @@ export default function PlayMode() {
           }
         }
 
+        // Industries load/unload cars standing in their zones.
+        simTimeRef.current += dt;
+        tickIndustries(graph, activeTrans, dt, simTimeRef.current, industryLogRef.current);
+
         trainsRef.current = activeTrans;
         setTrains([...activeTrans]);
       } catch (err) {
@@ -209,8 +227,8 @@ export default function PlayMode() {
     for (const g of c.units) {
       for (let i = 0; i < g.count; i++) {
         units.push(g.type === 'loco'
-          ? { kind: 'loco', typeId: g.locoId, length: UNIT_LENGTH }
-          : { kind: 'wagon', typeId: g.wagonId, length: UNIT_LENGTH });
+          ? { kind: 'loco', typeId: g.locoId, length: LOCO_LENGTH }
+          : { kind: 'wagon', typeId: g.wagonId, length: WAGON_TYPES[g.wagonId]?.length ?? UNIT_LENGTH, ...initWagonState(g.wagonId, usedCarIdsRef.current) });
       }
     }
     if (units.length === 0) return;
@@ -501,14 +519,40 @@ function SceneOverlay({ graph, trains, activeTrainId, selection, onSwitchClick, 
     return map;
   }, [graph, trains]);
 
+  // Color each switch branch all the way to the next switch: green on the route, gray off it.
+  // A segment that any switch sets aside wins over one that another switch routes onto.
+  const branchColor = React.useMemo(() => {
+    const color = new Map();
+    for (const sw of graph.switches) {
+      for (const branchId of [sw.defaultSegment, sw.divergingSegment]) {
+        if (!branchId) continue;
+        const onRoute = branchId === sw.activeSegment;
+        let segId = branchId;
+        let nodeId = sw.nodeId;
+        const seen = new Set();
+        while (segId && !seen.has(segId)) {
+          seen.add(segId);
+          if (!onRoute) color.set(segId, '#525252');
+          else if (!color.has(segId)) color.set(segId, '#22c55e');
+          const seg = getSegment(graph, segId);
+          nodeId = seg.from === nodeId ? seg.to : seg.from;
+          const node = getNode(graph, nodeId);
+          if (!node || node.type === 'switch') break;
+          const rest = segmentsAt(graph, nodeId, segId);
+          segId = rest.length === 1 ? rest[0].id : null;
+        }
+      }
+    }
+    return color;
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [graph, switchVersion]);
+
   const segmentsSvg = React.useMemo(() => (
     graph.segments.map(s => {
       const a = getNode(graph, s.from);
       const b = getNode(graph, s.to);
       if (!a || !b) return null;
-      const sw = graph.switches.find(w => w.defaultSegment === s.id || w.divergingSegment === s.id);
-      let stroke = '#10b981';
-      if (sw) stroke = sw.activeSegment === s.id ? '#22c55e' : '#525252';
+      const stroke = branchColor.get(s.id) || '#10b981';
       const curve = getCurve(graph, s.id);
       if (curve) {
         const cps = computeCurveControlPoints(graph, s.id, curve.strength);
@@ -524,8 +568,7 @@ function SceneOverlay({ graph, trains, activeTrainId, selection, onSwitchClick, 
               stroke={stroke} strokeWidth={4} strokeLinecap="round" />
       );
     })
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  ), [graph, switchVersion]);
+  ), [graph, branchColor]);
 
   const entryBases = React.useMemo(() => (
     graph.entryPoints.map(ep => {
@@ -535,6 +578,39 @@ function SceneOverlay({ graph, trains, activeTrainId, selection, onSwitchClick, 
         <g key={ep.id}>
           <circle cx={node.x} cy={node.y} r={6} fill="#f59e0b" stroke="#000" strokeWidth={2} />
           <text x={node.x + 10} y={node.y - 10} fill="#fde68a" fontSize="12">{ep.label}</text>
+        </g>
+      );
+    })
+  ), [graph]);
+
+  // Industry zones: warehouse docks as dashed bands along the track, coal loader points.
+  const industryLayer = React.useMemo(() => (
+    (graph.industries || []).map(ind => {
+      if (ind.type === 'coal' && ind.point) {
+        const { x, y } = ind.point;
+        return (
+          <g key={ind.id}>
+            <path d={`M ${x - 7},${y - 12} L ${x + 7},${y - 12} L ${x},${y - 3} Z`} fill="#f59e0b" stroke="#000" strokeWidth={1} />
+            <text x={x + 10} y={y - 8} fill="#fde68a" fontSize="11">{ind.label}</text>
+          </g>
+        );
+      }
+      const parts = (ind.zone || []).map((z, i) => {
+        const seg = getSegment(graph, z.segmentId);
+        if (!seg) return null;
+        const len = segmentLength(graph, seg) || 1;
+        const p = pointOnSegment(graph, z.segmentId, z.from / len, 1);
+        const q = pointOnSegment(graph, z.segmentId, z.to / len, 1);
+        return <line key={i} x1={p.x} y1={p.y} x2={q.x} y2={q.y} stroke="#f59e0b" strokeWidth={14}
+                     opacity={0.35} strokeDasharray="6 4" />;
+      });
+      const first = ind.zone?.[0];
+      const seg0 = first && getSegment(graph, first.segmentId);
+      const lp = seg0 && pointOnSegment(graph, first.segmentId, first.from / (segmentLength(graph, seg0) || 1), 1);
+      return (
+        <g key={ind.id}>
+          {parts}
+          {lp && <text x={lp.x + 10} y={lp.y - 10} fill="#fde68a" fontSize="11">{ind.label}</text>}
         </g>
       );
     })
@@ -564,6 +640,7 @@ function SceneOverlay({ graph, trains, activeTrainId, selection, onSwitchClick, 
       className="absolute top-0 left-0 pointer-events-none"
     >
       {segmentsSvg}
+      {industryLayer}
       {graph.switches.map(sw => {
         const node = getNode(graph, sw.nodeId);
         if (!node) return null;
@@ -626,10 +703,14 @@ function TrainRender({ graph, train, isActive, selection, onUnitClick }) {
         const u = train.units[i];
         const def = u.kind === 'loco' ? LOCO_TYPES[u.typeId] : WAGON_TYPES[u.typeId];
         const isLoco = u.kind === 'loco';
+        const hasTopView = isLoco && def.topView === 'sd40';
+        const hasHopperView = !isLoco && def.topView === 'hopper';
+        const hasBoxView = !isLoco && def.topView === 'box';
+        const hasCenterbeamView = !isLoco && def.topView === 'centerbeam';
         const isSelected = selection.some(s => s.unitIndex === i);
         const isActiveLoco = isActive && i === train.activeLocoIndex;
-        const w = UNIT_LENGTH - 2;
-        const h = UNIT_WIDTH;
+        const w = u.length - 2;
+        const h = isLoco ? LOCO_WIDTH : (def.width ?? UNIT_WIDTH);
         const opacity = unitOpacity(train, i);
         const transform = `translate(${p.x},${p.y}) rotate(${(p.angle * 180) / Math.PI})`;
         return (
@@ -637,11 +718,33 @@ function TrainRender({ graph, train, isActive, selection, onUnitClick }) {
              className={train.isExiting ? undefined : 'pointer-events-auto'}
              onClick={train.isExiting ? undefined : (e) => { e.stopPropagation(); onUnitClick(i); }}
              style={train.isExiting ? undefined : { cursor: 'pointer' }}>
-            <rect x={-w/2} y={-h/2} width={w} height={h}
-                  fill={def.color}
-                  stroke={isSelected ? '#fbbf24' : isActiveLoco ? '#22d3ee' : '#000'}
-                  strokeWidth={isSelected || isActiveLoco ? 2.5 : 1} />
-            {isLoco && Array.from({ length: def.dots }).map((_, k) => (
+            {hasTopView || hasHopperView || hasBoxView || hasCenterbeamView ? (
+              <>
+                {hasTopView
+                  ? <LocoTopViewShape w={w} h={h} stripe={def.color} />
+                  : hasBoxView
+                  ? <BoxTopViewShape w={w} h={h} body={def.color} />
+                  : hasCenterbeamView
+                  ? <CenterbeamTopViewShape w={w} h={h} body={def.color} load={typeof u.load === 'number' ? u.load : 1} />
+                  : <HopperTopViewShape w={w} h={h} body={def.color} load={typeof u.load === 'number' ? u.load : 1} />}
+                <rect x={-w/2} y={-h/2} width={w} height={h} fill="none"
+                      stroke={isSelected ? '#fbbf24' : isActiveLoco ? '#22d3ee' : 'none'}
+                      strokeWidth={2.5} />
+              </>
+            ) : (
+              <rect x={-w/2} y={-h/2} width={w} height={h}
+                    fill={def.color}
+                    stroke={isSelected ? '#fbbf24' : isActiveLoco ? '#22d3ee' : '#000'}
+                    strokeWidth={isSelected || isActiveLoco ? 2.5 : 1} />
+            )}
+            {!isLoco && typeof u.load === 'number' && (
+              <>
+                <title>{`${u.id} — ${Math.round(u.load * 100)}%`}</title>
+                <rect x={-(w - 6) / 2} y={-1.5} width={w - 6} height={3} fill="#6b7280" />
+                <rect x={-(w - 6) / 2} y={-1.5} width={u.load * (w - 6)} height={3} fill="#22c55e" />
+              </>
+            )}
+            {isLoco && !hasTopView && Array.from({ length: def.dots }).map((_, k) => (
               <circle key={k}
                       cx={-w/2 + 6 + k * 5}
                       cy={0}
