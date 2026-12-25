@@ -1,6 +1,10 @@
 import React, { useMemo, useState } from 'react';
 import { Plus, Save, FolderOpen, Trash2, X } from 'lucide-react';
 import { LOCO_LIST, LOCO_TYPES } from '../../assets/loco_types.js';
+import LocoTopView from '../ui/LocoTopView.jsx';
+import HopperTopView from '../ui/HopperTopView.jsx';
+import BoxTopView from '../ui/BoxTopView.jsx';
+import CenterbeamTopView from '../ui/CenterbeamTopView.jsx';
 import { WAGON_LIST, WAGON_TYPES } from '../../assets/wagon_types.js';
 import { listConsists, loadConsist, saveConsist, deleteConsist } from '../../storage/consist_store.js';
 
@@ -180,8 +184,33 @@ export default function ConsistBuilder() {
 function UnitCard({ unit, index, onRemove }) {
   const isLoco = unit.kind === 'loco';
   const def = isLoco ? LOCO_TYPES[unit.typeId] : WAGON_TYPES[unit.typeId];
+  const hasTopView = isLoco && def.topView === 'sd40';
+  const hasHopperView = !isLoco && def.topView === 'hopper';
+  const hasBoxView = !isLoco && def.topView === 'box';
+  const hasCenterbeamView = !isLoco && def.topView === 'centerbeam';
   return (
     <div className="relative group" title={def.label}>
+      {hasCenterbeamView ? (
+        <div className="rounded border-2 border-neutral-900 shadow bg-neutral-200 flex items-center justify-center"
+             style={{ width: 210, height: 50 }}>
+          <CenterbeamTopView width={200} height={44} body={def.color} load={1} />
+        </div>
+      ) : hasBoxView ? (
+        <div className="rounded border-2 border-neutral-900 shadow bg-neutral-200 flex items-center justify-center"
+             style={{ width: 170, height: 50 }}>
+          <BoxTopView width={160} height={34} body={def.color} />
+        </div>
+      ) : hasHopperView ? (
+        <div className="rounded border-2 border-neutral-900 shadow bg-neutral-200 flex items-center justify-center"
+             style={{ width: 170, height: 50 }}>
+          <HopperTopView width={160} height={34} body={def.color} load={1} />
+        </div>
+      ) : hasTopView ? (
+        <div className="rounded border-2 border-neutral-900 shadow bg-neutral-200 flex items-center justify-center"
+             style={{ width: 200, height: 50 }}>
+          <LocoTopView width={190} height={40} stripe={def.color} />
+        </div>
+      ) : (
       <div
         className="flex items-center justify-center rounded border-2 border-neutral-900 shadow"
         style={{
@@ -201,6 +230,7 @@ function UnitCard({ unit, index, onRemove }) {
           <span className="text-[10px] font-bold uppercase">{unit.typeId}</span>
         )}
       </div>
+      )}
       <button onClick={onRemove}
               className="absolute -top-2 -right-2 hidden group-hover:flex w-5 h-5 items-center justify-center bg-red-600 text-white rounded-full text-xs">
         <X size={10} />

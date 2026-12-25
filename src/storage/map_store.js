@@ -1,5 +1,6 @@
 // LocalStorage-based map package store.
 import { SCHEMA_VERSION } from '../engine/rail_graph.js';
+import { getPresetMaps } from './preset_maps.js';
 
 const KEY = 'trainz_maps_v1';
 
@@ -20,12 +21,20 @@ function writeAll(obj) {
 
 export function listMaps() {
   const all = readAll();
-  return Object.values(all).map(m => ({ id: m.meta.id, name: m.meta.name, createdAt: m.meta.createdAt }));
+  // Built-in presets come first; a saved map with the same id overrides its preset.
+  const presets = getPresetMaps()
+    .filter(p => !all[p.meta.id])
+    .map(p => ({ id: p.meta.id, name: p.meta.name, createdAt: p.meta.createdAt, preset: true }));
+  const saved = Object.values(all).map(m => ({ id: m.meta.id, name: m.meta.name, createdAt: m.meta.createdAt }));
+  return [...presets, ...saved];
 }
 
 export function loadMap(id) {
   const all = readAll();
-  return all[id] || null;
+  if (all[id]) return all[id];
+  const preset = getPresetMaps().find(p => p.meta.id === id);
+  // Deep clone so callers can never mutate the shared preset object.
+  return preset ? JSON.parse(JSON.stringify(preset)) : null;
 }
 
 export function saveMap({ id, name, background, railGraph, imgSize }) {
